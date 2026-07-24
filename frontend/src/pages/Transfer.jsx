@@ -55,6 +55,27 @@ export default function Transfer() {
     }
   }, [activeTab, page, recordFilters, wristbandFilters]);
 
+  const updateRecordFilters = (patch) => {
+    setRecordFilters(prev => ({ ...prev, ...patch }));
+    setPage(1);
+  };
+
+  const resetRecordFilters = () => {
+    setRecordFilters({
+      status: '', serial_number: '', from_cabinet_id: '', to_cabinet_id: '',
+      date_from: '', date_to: ''
+    });
+    setPage(1);
+  };
+
+  const updateWristbandFilters = (patch) => {
+    setWristbandFilters(prev => ({ ...prev, ...patch }));
+  };
+
+  const resetWristbandFilters = () => {
+    setWristbandFilters({ serial_number: '', batch_id: '', color: '', cabinet_id: '' });
+  };
+
   const loadBaseData = async () => {
     try {
       const [b, c, cab, p] = await Promise.all([
@@ -210,7 +231,7 @@ export default function Transfer() {
           <div className="filter-bar" style={{ gridTemplateColumns: 'repeat(7, 1fr)' }}>
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label>状态</label>
-              <select value={recordFilters.status} onChange={e => setRecordFilters({ ...recordFilters, status: e.target.value })}>
+              <select value={recordFilters.status} onChange={e => updateRecordFilters({ status: e.target.value })}>
                 <option value="">全部</option>
                 <option value="待确认">待确认</option>
                 <option value="已确认">已确认</option>
@@ -219,35 +240,32 @@ export default function Transfer() {
             </div>
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label>凭证编号</label>
-              <input placeholder="输入编号" value={recordFilters.serial_number} onChange={e => setRecordFilters({ ...recordFilters, serial_number: e.target.value })} />
+              <input placeholder="输入编号" value={recordFilters.serial_number} onChange={e => updateRecordFilters({ serial_number: e.target.value })} />
             </div>
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label>原点位</label>
-              <select value={recordFilters.from_cabinet_id} onChange={e => setRecordFilters({ ...recordFilters, from_cabinet_id: e.target.value })}>
+              <select value={recordFilters.from_cabinet_id} onChange={e => updateRecordFilters({ from_cabinet_id: e.target.value })}>
                 <option value="">全部</option>
                 {cabinets.map(c => <option key={c.id} value={c.id}>{c.code}</option>)}
               </select>
             </div>
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label>目标点位</label>
-              <select value={recordFilters.to_cabinet_id} onChange={e => setRecordFilters({ ...recordFilters, to_cabinet_id: e.target.value })}>
+              <select value={recordFilters.to_cabinet_id} onChange={e => updateRecordFilters({ to_cabinet_id: e.target.value })}>
                 <option value="">全部</option>
                 {cabinets.map(c => <option key={c.id} value={c.id}>{c.code}</option>)}
               </select>
             </div>
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label>开始日期</label>
-              <input type="date" value={recordFilters.date_from} onChange={e => setRecordFilters({ ...recordFilters, date_from: e.target.value })} />
+              <input type="date" value={recordFilters.date_from} onChange={e => updateRecordFilters({ date_from: e.target.value })} />
             </div>
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label>结束日期</label>
-              <input type="date" value={recordFilters.date_to} onChange={e => setRecordFilters({ ...recordFilters, date_to: e.target.value })} />
+              <input type="date" value={recordFilters.date_to} onChange={e => updateRecordFilters({ date_to: e.target.value })} />
             </div>
             <div style={{ display: 'flex', alignItems: 'flex-end' }}>
-              <button className="btn btn-secondary" onClick={() => {
-                setRecordFilters({ status: '', serial_number: '', from_cabinet_id: '', to_cabinet_id: '', date_from: '', date_to: '' });
-                setPage(1);
-              }}>重置</button>
+              <button className="btn btn-secondary" onClick={resetRecordFilters}>重置</button>
             </div>
           </div>
 
@@ -348,33 +366,31 @@ export default function Transfer() {
           <div className="filter-bar" style={{ gridTemplateColumns: 'repeat(5, 1fr)' }}>
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label>凭证编号</label>
-              <input placeholder="输入编号搜索" value={wristbandFilters.serial_number} onChange={e => setWristbandFilters({ ...wristbandFilters, serial_number: e.target.value })} />
+              <input placeholder="输入编号搜索" value={wristbandFilters.serial_number} onChange={e => updateWristbandFilters({ serial_number: e.target.value })} />
             </div>
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label>批次</label>
-              <select value={wristbandFilters.batch_id} onChange={e => setWristbandFilters({ ...wristbandFilters, batch_id: e.target.value })}>
+              <select value={wristbandFilters.batch_id} onChange={e => updateWristbandFilters({ batch_id: e.target.value })}>
                 <option value="">全部</option>
                 {batches.map(b => <option key={b.id} value={b.id}>{b.batch_code}</option>)}
               </select>
             </div>
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label>颜色</label>
-              <select value={wristbandFilters.color} onChange={e => setWristbandFilters({ ...wristbandFilters, color: e.target.value })}>
+              <select value={wristbandFilters.color} onChange={e => updateWristbandFilters({ color: e.target.value })}>
                 <option value="">全部</option>
                 {colors.map(c => <option key={c.id} value={c.color}>{c.color}</option>)}
               </select>
             </div>
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label>当前点位</label>
-              <select value={wristbandFilters.cabinet_id} onChange={e => setWristbandFilters({ ...wristbandFilters, cabinet_id: e.target.value })}>
+              <select value={wristbandFilters.cabinet_id} onChange={e => updateWristbandFilters({ cabinet_id: e.target.value })}>
                 <option value="">全部</option>
                 {cabinets.map(c => <option key={c.id} value={c.id}>{c.code}</option>)}
               </select>
             </div>
             <div style={{ display: 'flex', alignItems: 'flex-end' }}>
-              <button className="btn btn-secondary" onClick={() => {
-                setWristbandFilters({ serial_number: '', batch_id: '', color: '', cabinet_id: '' });
-              }}>重置</button>
+              <button className="btn btn-secondary" onClick={resetWristbandFilters}>重置</button>
             </div>
           </div>
 

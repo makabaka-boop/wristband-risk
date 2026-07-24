@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import Optional, List
 from datetime import datetime, date
 
@@ -230,6 +230,8 @@ class IssueRecordResponse(BaseModel):
     issued_at: datetime
     expected_return_date: Optional[date]
     remark: Optional[str]
+    cabinet_snapshot: Optional[str] = None
+    responsible_person_snapshot: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -247,6 +249,10 @@ class ReturnRecordResponse(BaseModel):
     confirmed: bool
     confirmed_by: Optional[str]
     confirmed_at: Optional[datetime]
+    cabinet_snapshot: Optional[str] = None
+    responsible_person_snapshot: Optional[str] = None
+    is_overdue: bool = False
+    days_overdue: int = 0
 
     class Config:
         from_attributes = True
@@ -265,6 +271,8 @@ class AbnormalRecordResponse(BaseModel):
     handler_name: Optional[str]
     handled_at: Optional[datetime]
     handling_result: Optional[str]
+    cabinet_snapshot: Optional[str] = None
+    responsible_person_snapshot: Optional[str] = None
     is_overdue: bool = False
     days_overdue: int = 0
 

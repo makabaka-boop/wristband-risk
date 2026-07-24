@@ -14,7 +14,7 @@ const ABNORMAL_TYPES = [
   { value: '其他', label: '其他风险' },
 ];
 
-const STATUS_OPTIONS = ['待发放', '已发放', '待回收确认', '已回收', '异常观察', '停用'];
+const STATUS_OPTIONS = ['待发放', '已回收', '停用', '异常观察'];
 
 export default function Abnormal() {
   const { showToast } = useToast();

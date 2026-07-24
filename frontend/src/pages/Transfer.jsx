@@ -43,6 +43,11 @@ export default function Transfer() {
 
   const { showToast } = useToast();
 
+  const handleRecordFilterChange = (key, value) => {
+    setRecordFilters(prev => ({ ...prev, [key]: value }));
+    setPage(1);
+  };
+
   useEffect(() => {
     loadBaseData();
   }, []);
@@ -210,7 +215,7 @@ export default function Transfer() {
           <div className="filter-bar" style={{ gridTemplateColumns: 'repeat(7, 1fr)' }}>
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label>状态</label>
-              <select value={recordFilters.status} onChange={e => setRecordFilters({ ...recordFilters, status: e.target.value })}>
+              <select value={recordFilters.status} onChange={e => handleRecordFilterChange('status', e.target.value)}>
                 <option value="">全部</option>
                 <option value="待确认">待确认</option>
                 <option value="已确认">已确认</option>
@@ -219,29 +224,29 @@ export default function Transfer() {
             </div>
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label>凭证编号</label>
-              <input placeholder="输入编号" value={recordFilters.serial_number} onChange={e => setRecordFilters({ ...recordFilters, serial_number: e.target.value })} />
+              <input placeholder="输入编号" value={recordFilters.serial_number} onChange={e => handleRecordFilterChange('serial_number', e.target.value)} />
             </div>
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label>原点位</label>
-              <select value={recordFilters.from_cabinet_id} onChange={e => setRecordFilters({ ...recordFilters, from_cabinet_id: e.target.value })}>
+              <select value={recordFilters.from_cabinet_id} onChange={e => handleRecordFilterChange('from_cabinet_id', e.target.value)}>
                 <option value="">全部</option>
                 {cabinets.map(c => <option key={c.id} value={c.id}>{c.code}</option>)}
               </select>
             </div>
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label>目标点位</label>
-              <select value={recordFilters.to_cabinet_id} onChange={e => setRecordFilters({ ...recordFilters, to_cabinet_id: e.target.value })}>
+              <select value={recordFilters.to_cabinet_id} onChange={e => handleRecordFilterChange('to_cabinet_id', e.target.value)}>
                 <option value="">全部</option>
                 {cabinets.map(c => <option key={c.id} value={c.id}>{c.code}</option>)}
               </select>
             </div>
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label>开始日期</label>
-              <input type="date" value={recordFilters.date_from} onChange={e => setRecordFilters({ ...recordFilters, date_from: e.target.value })} />
+              <input type="date" value={recordFilters.date_from} onChange={e => handleRecordFilterChange('date_from', e.target.value)} />
             </div>
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label>结束日期</label>
-              <input type="date" value={recordFilters.date_to} onChange={e => setRecordFilters({ ...recordFilters, date_to: e.target.value })} />
+              <input type="date" value={recordFilters.date_to} onChange={e => handleRecordFilterChange('date_to', e.target.value)} />
             </div>
             <div style={{ display: 'flex', alignItems: 'flex-end' }}>
               <button className="btn btn-secondary" onClick={() => {

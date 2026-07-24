@@ -32,13 +32,8 @@ export default function ReturnConfirm() {
       setPending(res.data);
       const overdueMap = {};
       for (const r of res.data) {
-        if (r.serial_number) {
-          try {
-            const wbRes = await wristbandAPI.get(r.serial_number);
-            if (wbRes.data.is_overdue) {
-              overdueMap[r.id] = wbRes.data.days_overdue;
-            }
-          } catch (e) {}
+        if (r.is_overdue && r.days_overdue > 0) {
+          overdueMap[r.id] = r.days_overdue;
         }
       }
       setPendingOverdueMap(overdueMap);

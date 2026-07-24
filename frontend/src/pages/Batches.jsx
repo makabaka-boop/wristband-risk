@@ -23,6 +23,11 @@ export default function Batches() {
 
   const { showToast } = useToast();
 
+  const handleFilterChange = (key, value) => {
+    setFilters(prev => ({ ...prev, [key]: value }));
+    setPage(1);
+  };
+
   const [form, setForm] = useState({
     batch_code: '', name: '', color_rule_id: '', cabinet_id: '',
     responsible_person_id: '', total_quantity: 0, event_date: '',
@@ -30,7 +35,7 @@ export default function Batches() {
   });
 
   const [importForm, setImportForm] = useState({
-    start_serial: '', count: 100, color: '', cabinet_id: '',
+    start_serial: '', end_serial: '', count: 100, color: '', cabinet_id: '',
     responsible_person_id: '', expected_return_date: ''
   });
   const [timelineSerial, setTimelineSerial] = useState(null);
@@ -110,15 +115,20 @@ export default function Batches() {
 
   const handleImport = async (e) => {
     e.preventDefault();
-    if (!importForm.start_serial || !importForm.color || !importForm.count) {
-      showToast('请填写起始编号、颜色和数量', 'warning');
+    if (!importForm.start_serial || !importForm.color) {
+      showToast('请填写起始编号和颜色', 'warning');
+      return;
+    }
+    if (!importForm.end_serial && !importForm.count) {
+      showToast('请填写结束编号或生成数量', 'warning');
       return;
     }
     try {
       const res = await wristbandAPI.import({
         batch_id: showImport.id,
         start_serial: importForm.start_serial,
-        count: Number(importForm.count),
+        end_serial: importForm.end_serial || undefined,
+        count: importForm.end_serial ? undefined : Number(importForm.count),
         color: importForm.color,
         cabinet_id: importForm.cabinet_id || undefined,
         responsible_person_id: importForm.responsible_person_id || undefined,
@@ -126,7 +136,7 @@ export default function Batches() {
       });
       showToast(`成功导入 ${res.data.imported} 个通行腕带`, 'success');
       setShowImport(null);
-      setImportForm({ start_serial: '', count: 100, color: '', cabinet_id: '', responsible_person_id: '', expected_return_date: '' });
+      setImportForm({ start_serial: '', end_serial: '', count: 100, color: '', cabinet_id: '', responsible_person_id: '', expected_return_date: '' });
       loadData();
     } catch (e) {
       showToast(e.response?.data?.detail || '导入失败', 'error');
@@ -210,28 +220,28 @@ export default function Batches() {
           <div className="filter-bar" style={{ gridTemplateColumns: 'repeat(9, 1fr)' }}>
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label>任务批次</label>
-              <select value={filters.batch_id} onChange={e => setFilters({ ...filters, batch_id: e.target.value })}>
+              <select value={filters.batch_id} onChange={e => handleFilterChange('batch_id', e.target.value)}>
                 <option value="">全部</option>
                 {batches.map(b => <option key={b.id} value={b.id}>{b.batch_code}</option>)}
               </select>
             </div>
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label>颜色</label>
-              <select value={filters.color} onChange={e => setFilters({ ...filters, color: e.target.value })}>
+              <select value={filters.color} onChange={e => handleFilterChange('color', e.target.value)}>
                 <option value="">全部</option>
                 {colors.map(c => <option key={c.id} value={c.color}>{c.color}</option>)}
               </select>
             </div>
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label>责任人</label>
-              <select value={filters.responsible_person_id} onChange={e => setFilters({ ...filters, responsible_person_id: e.target.value })}>
+              <select value={filters.responsible_person_id} onChange={e => handleFilterChange('responsible_person_id', e.target.value)}>
                 <option value="">全部</option>
                 {persons.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
             </div>
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label>状态</label>
-              <select value={filters.status} onChange={e => setFilters({ ...filters, status: e.target.value })}>
+              <select value={filters.status} onChange={e => handleFilterChange('status', e.target.value)}>
                 <option value="">全部</option>
                 <option>待发放</option><option>已发放</option><option>待回收确认</option>
                 <option>已回收</option><option>异常观察</option><option>停用</option>
@@ -239,23 +249,23 @@ export default function Batches() {
             </div>
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label>开始日期</label>
-              <input type="date" value={filters.date_from} onChange={e => setFilters({ ...filters, date_from: e.target.value })} />
+              <input type="date" value={filters.date_from} onChange={e => handleFilterChange('date_from', e.target.value)} />
             </div>
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label>结束日期</label>
-              <input type="date" value={filters.date_to} onChange={e => setFilters({ ...filters, date_to: e.target.value })} />
+              <input type="date" value={filters.date_to} onChange={e => handleFilterChange('date_to', e.target.value)} />
             </div>
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label>搜索</label>
-              <input placeholder="编号/姓名/电话" value={filters.search} onChange={e => setFilters({ ...filters, search: e.target.value })} />
+              <input placeholder="编号/姓名/电话" value={filters.search} onChange={e => handleFilterChange('search', e.target.value)} />
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end' }}>
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, alignSelf: 'center', whiteSpace: 'nowrap' }}>
-                <input type="checkbox" style={{ width: 'auto' }} checked={filters.abnormal_only} onChange={e => setFilters({ ...filters, abnormal_only: e.target.checked })} />
+                <input type="checkbox" style={{ width: 'auto' }} checked={filters.abnormal_only} onChange={e => handleFilterChange('abnormal_only', e.target.checked)} />
                 仅风险观察
               </label>
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, alignSelf: 'center', whiteSpace: 'nowrap' }}>
-                <input type="checkbox" style={{ width: 'auto' }} checked={filters.overdue_only} onChange={e => setFilters({ ...filters, overdue_only: e.target.checked })} />
+                <input type="checkbox" style={{ width: 'auto' }} checked={filters.overdue_only} onChange={e => handleFilterChange('overdue_only', e.target.checked)} />
                 仅超时
               </label>
             </div>
@@ -423,8 +433,12 @@ export default function Batches() {
                     <input value={importForm.start_serial} onChange={e => setImportForm({ ...importForm, start_serial: e.target.value })} placeholder="如 WB000001" />
                   </div>
                   <div className="form-group">
-                    <label>生成数量 <span className="required">*</span></label>
-                    <input type="number" min="1" value={importForm.count} onChange={e => setImportForm({ ...importForm, count: e.target.value })} />
+                    <label>结束编号</label>
+                    <input value={importForm.end_serial} onChange={e => setImportForm({ ...importForm, end_serial: e.target.value })} placeholder="如 WB000100（优先于数量）" />
+                  </div>
+                  <div className="form-group">
+                    <label>生成数量</label>
+                    <input type="number" min="1" value={importForm.count} onChange={e => setImportForm({ ...importForm, count: e.target.value })} disabled={!!importForm.end_serial} />
                   </div>
                 </div>
                 <div className="form-row-3">

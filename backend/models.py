@@ -106,6 +106,8 @@ class IssueRecord(Base):
     issued_at = Column(DateTime, default=datetime.utcnow)
     expected_return_date = Column(Date)
     remark = Column(Text)
+    cabinet_snapshot = Column(String(50))
+    responsible_person_snapshot = Column(String(100))
 
     wristband = relationship("Wristband", back_populates="issue_records")
     issue_person = relationship("User", foreign_keys=[issue_person_id])
@@ -124,6 +126,8 @@ class ReturnRecord(Base):
     confirmed = Column(Boolean, default=False)
     confirmed_by = Column(String(100))
     confirmed_at = Column(DateTime)
+    cabinet_snapshot = Column(String(50))
+    responsible_person_snapshot = Column(String(100))
 
     wristband = relationship("Wristband", back_populates="return_records")
     return_person = relationship("User", foreign_keys=[return_person_id])
@@ -144,6 +148,8 @@ class AbnormalRecord(Base):
     handler_name = Column(String(100))
     handled_at = Column(DateTime)
     handling_result = Column(Text)
+    cabinet_snapshot = Column(String(50))
+    responsible_person_snapshot = Column(String(100))
 
     wristband = relationship("Wristband", back_populates="abnormal_records")
     reporter = relationship("User", foreign_keys=[reporter_id])

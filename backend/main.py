@@ -1,13 +1,15 @@
 from fastapi import FastAPI, Depends, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
-from sqlalchemy import func, or_, and_, case
+from sqlalchemy import func, or_, and_, case, text
 from datetime import datetime, date, timedelta
 from typing import Optional, List
 import models, schemas, auth
 from database import engine, get_db, Base
 
 Base.metadata.create_all(bind=engine)
+
+MAX_IMPORT_COUNT = 2000
 
 app = FastAPI(title="高敏区域电子腕带闭环追踪平台 API", version="1.0.0")
 
@@ -20,9 +22,27 @@ app.add_middleware(
 )
 
 
+def _run_migrations(db: Session):
+    migrations = [
+        "ALTER TABLE issue_records ADD COLUMN cabinet_snapshot VARCHAR(50)",
+        "ALTER TABLE issue_records ADD COLUMN responsible_person_snapshot VARCHAR(100)",
+        "ALTER TABLE return_records ADD COLUMN cabinet_snapshot VARCHAR(50)",
+        "ALTER TABLE return_records ADD COLUMN responsible_person_snapshot VARCHAR(100)",
+        "ALTER TABLE abnormal_records ADD COLUMN cabinet_snapshot VARCHAR(50)",
+        "ALTER TABLE abnormal_records ADD COLUMN responsible_person_snapshot VARCHAR(100)",
+    ]
+    for sql in migrations:
+        try:
+            db.execute(text(sql))
+            db.commit()
+        except Exception:
+            db.rollback()
+
+
 @app.on_event("startup")
 def startup_event():
     db = next(get_db())
+    _run_migrations(db)
     auth.init_default_user(db)
     _init_basic_data(db)
     db.close()
@@ -53,6 +73,46 @@ def _init_basic_data(db: Session):
         if not db.query(models.ResponsiblePerson).filter(models.ResponsiblePerson.name == name).first():
             db.add(models.ResponsiblePerson(name=name, phone=phone, department=dept, position=pos))
     db.commit()
+
+
+def _coerce_int_id(value):
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (ValueError, TypeError):
+        return None
+
+
+def _validate_references(db: Session, color_rule_id=None, cabinet_id=None, responsible_person_id=None):
+    if color_rule_id is not None:
+        cid = _coerce_int_id(color_rule_id)
+        if cid is not None and not db.query(models.ColorRule).filter(models.ColorRule.id == cid).first():
+            raise HTTPException(status_code=400, detail=f"颜色规则不存在(ID={color_rule_id})")
+    if cabinet_id is not None:
+        cid = _coerce_int_id(cabinet_id)
+        if cid is not None and not db.query(models.Cabinet).filter(models.Cabinet.id == cid).first():
+            raise HTTPException(status_code=400, detail=f"柜位不存在(ID={cabinet_id})")
+    if responsible_person_id is not None:
+        rid = _coerce_int_id(responsible_person_id)
+        if rid is not None and not db.query(models.ResponsiblePerson).filter(models.ResponsiblePerson.id == rid).first():
+            raise HTTPException(status_code=400, detail=f"责任人不存在(ID={responsible_person_id})")
+
+
+def _has_unhandled_abnormals(db: Session, wristband_id: int, exclude_record_id: int = None):
+    q = db.query(models.AbnormalRecord).filter(
+        models.AbnormalRecord.wristband_id == wristband_id,
+        models.AbnormalRecord.handled == False
+    )
+    if exclude_record_id:
+        q = q.filter(models.AbnormalRecord.id != exclude_record_id)
+    return q.count() > 0
+
+
+def _is_currently_held(wb: models.Wristband) -> bool:
+    """凭证是否仍被持有人实际持有（已授权出场但尚未完成归还）。
+    用于阻止风险处置直接把仍在外的凭证改回可发放/已回收状态而绕过归还闭环。"""
+    return wb.issued_at is not None and wb.returned_at is None
 
 
 @app.get("/")
@@ -132,8 +192,11 @@ def list_batches(db: Session = Depends(get_db), _=Depends(auth.get_current_user)
     result = []
     for b in batches:
         resp = schemas.BatchResponse.model_validate(b)
-        resp.wristband_count = db.query(func.count(models.Wristband.id)).filter(models.Wristband.batch_id == b.id).scalar()
+        actual_count = db.query(func.count(models.Wristband.id)).filter(models.Wristband.batch_id == b.id).scalar()
+        resp.wristband_count = actual_count
+        b.total_quantity = actual_count
         result.append(resp)
+    db.commit()
     return result
 
 
@@ -141,7 +204,23 @@ def list_batches(db: Session = Depends(get_db), _=Depends(auth.get_current_user)
 def create_batch(data: schemas.BatchCreate, db: Session = Depends(get_db), _=Depends(auth.get_current_user)):
     if db.query(models.Batch).filter(models.Batch.batch_code == data.batch_code).first():
         raise HTTPException(status_code=400, detail="批次编号已存在")
-    b = models.Batch(**data.model_dump())
+
+    color_rule_id = _coerce_int_id(data.color_rule_id)
+    cabinet_id = _coerce_int_id(data.cabinet_id)
+    responsible_person_id = _coerce_int_id(data.responsible_person_id)
+    _validate_references(db, color_rule_id=color_rule_id, cabinet_id=cabinet_id, responsible_person_id=responsible_person_id)
+
+    b = models.Batch(
+        batch_code=data.batch_code,
+        name=data.name,
+        color_rule_id=color_rule_id,
+        cabinet_id=cabinet_id,
+        responsible_person_id=responsible_person_id,
+        total_quantity=0,
+        event_date=data.event_date,
+        description=data.description,
+        status=data.status,
+    )
     db.add(b)
     db.commit()
     db.refresh(b)
@@ -154,7 +233,10 @@ def get_batch(batch_id: int, db: Session = Depends(get_db), _=Depends(auth.get_c
     if not b:
         raise HTTPException(status_code=404, detail="批次不存在")
     resp = schemas.BatchResponse.model_validate(b)
-    resp.wristband_count = db.query(func.count(models.Wristband.id)).filter(models.Wristband.batch_id == b.id).scalar()
+    actual_count = db.query(func.count(models.Wristband.id)).filter(models.Wristband.batch_id == b.id).scalar()
+    resp.wristband_count = actual_count
+    b.total_quantity = actual_count
+    db.commit()
     return resp
 
 
@@ -163,7 +245,23 @@ def update_batch(batch_id: int, data: schemas.BatchUpdate, db: Session = Depends
     b = db.query(models.Batch).filter(models.Batch.id == batch_id).first()
     if not b:
         raise HTTPException(status_code=404, detail="批次不存在")
-    for k, v in data.model_dump(exclude_unset=True).items():
+
+    update_data = data.model_dump(exclude_unset=True)
+    coerced = {}
+    for k, v in update_data.items():
+        if k in ("color_rule_id", "cabinet_id", "responsible_person_id"):
+            coerced[k] = _coerce_int_id(v)
+        else:
+            coerced[k] = v
+
+    _validate_references(
+        db,
+        color_rule_id=coerced.get("color_rule_id", b.color_rule_id),
+        cabinet_id=coerced.get("cabinet_id", b.cabinet_id),
+        responsible_person_id=coerced.get("responsible_person_id", b.responsible_person_id),
+    )
+
+    for k, v in coerced.items():
         setattr(b, k, v)
     db.commit()
     db.refresh(b)
@@ -189,6 +287,10 @@ def import_wristbands(data: schemas.WristbandImport, db: Session = Depends(get_d
     if not batch:
         raise HTTPException(status_code=404, detail="批次不存在")
 
+    cabinet_id = _coerce_int_id(data.cabinet_id) or batch.cabinet_id
+    responsible_person_id = _coerce_int_id(data.responsible_person_id) or batch.responsible_person_id
+    _validate_references(db, cabinet_id=cabinet_id, responsible_person_id=responsible_person_id)
+
     if batch.color_rule_id:
         color_rule = db.query(models.ColorRule).filter(models.ColorRule.id == batch.color_rule_id).first()
         if color_rule and color_rule.color != data.color:
@@ -197,9 +299,26 @@ def import_wristbands(data: schemas.WristbandImport, db: Session = Depends(get_d
     start_num = _extract_number(data.start_serial)
     prefix = _extract_prefix(data.start_serial)
 
-    imported = 0
-    count = data.count if data.count else 1
+    count = data.count
+    if data.end_serial:
+        end_num = _extract_number(data.end_serial)
+        end_prefix = _extract_prefix(data.end_serial)
+        if start_num is None or end_num is None:
+            raise HTTPException(status_code=400, detail="起始编号和结束编号必须包含数字部分")
+        if end_prefix != prefix:
+            raise HTTPException(status_code=400, detail="起始编号和结束编号前缀必须一致")
+        if end_num < start_num:
+            raise HTTPException(status_code=400, detail="结束编号必须大于或等于起始编号")
+        count = end_num - start_num + 1
+    elif count is None:
+        count = 1
 
+    if count <= 0:
+        raise HTTPException(status_code=400, detail="导入数量必须大于0")
+    if count > MAX_IMPORT_COUNT:
+        raise HTTPException(status_code=400, detail=f"单次导入数量不能超过{MAX_IMPORT_COUNT}个，当前请求{count}个")
+
+    imported = 0
     for i in range(count):
         serial = f"{prefix}{start_num + i:06d}" if start_num is not None else f"{data.start_serial}-{i+1:04d}"
         if db.query(models.Wristband).filter(models.Wristband.serial_number == serial).first():
@@ -208,15 +327,18 @@ def import_wristbands(data: schemas.WristbandImport, db: Session = Depends(get_d
             serial_number=serial,
             batch_id=data.batch_id,
             color=data.color,
-            cabinet_id=data.cabinet_id or batch.cabinet_id,
-            responsible_person_id=data.responsible_person_id or batch.responsible_person_id,
+            cabinet_id=cabinet_id,
+            responsible_person_id=responsible_person_id,
             expected_return_date=data.expected_return_date,
             status="待发放"
         )
         db.add(wb)
         imported += 1
 
-    batch.total_quantity += imported
+    actual_count = db.query(func.count(models.Wristband.id)).filter(models.Wristband.batch_id == data.batch_id).scalar()
+    batch.total_quantity = actual_count + imported
+    db.commit()
+    batch.total_quantity = db.query(func.count(models.Wristband.id)).filter(models.Wristband.batch_id == data.batch_id).scalar()
     db.commit()
     return {"imported": imported, "batch_total": batch.total_quantity}
 
@@ -340,8 +462,12 @@ def issue_wristband(data: schemas.IssueWristbandRequest, db: Session = Depends(g
     wb.recipient_phone = data.recipient_phone
     wb.recipient_id_card = data.recipient_id_card
     wb.issued_at = now
+    wb.returned_at = None
     wb.expected_return_date = data.expected_return_date
     wb.remark = data.remark
+
+    cabinet_snapshot = wb.cabinet.code if wb.cabinet else None
+    person_snapshot = wb.responsible_person.name if wb.responsible_person else None
 
     record = models.IssueRecord(
         wristband_id=wb.id,
@@ -353,7 +479,9 @@ def issue_wristband(data: schemas.IssueWristbandRequest, db: Session = Depends(g
         issue_location=data.issue_location,
         expected_return_date=data.expected_return_date,
         remark=data.remark,
-        issued_at=now
+        issued_at=now,
+        cabinet_snapshot=cabinet_snapshot,
+        responsible_person_snapshot=person_snapshot,
     )
     db.add(record)
     db.commit()
@@ -370,7 +498,9 @@ def return_wristband(data: schemas.ReturnWristbandRequest, db: Session = Depends
 
     now = datetime.utcnow()
     wb.status = "待回收确认"
-    wb.returned_at = now
+
+    cabinet_snapshot = wb.cabinet.code if wb.cabinet else None
+    person_snapshot = wb.responsible_person.name if wb.responsible_person else None
 
     record = models.ReturnRecord(
         wristband_id=wb.id,
@@ -380,7 +510,9 @@ def return_wristband(data: schemas.ReturnWristbandRequest, db: Session = Depends
         condition=data.condition,
         remark=data.remark,
         returned_at=now,
-        confirmed=False
+        confirmed=False,
+        cabinet_snapshot=cabinet_snapshot,
+        responsible_person_snapshot=person_snapshot,
     )
     db.add(record)
     db.commit()
@@ -407,10 +539,14 @@ def confirm_return(data: schemas.ConfirmReturnRequest, db: Session = Depends(get
     if data.remark:
         record.remark = (record.remark or "") + " | 确认备注：" + data.remark
 
+    cabinet_snapshot = wb.cabinet.code if wb.cabinet else None
+    person_snapshot = wb.responsible_person.name if wb.responsible_person else None
+
     if record.condition == "损坏" or record.condition == "遗失":
         wb.status = "异常观察"
         wb.abnormal_flag = True
         wb.abnormal_type = f"回收{record.condition}"
+        wb.returned_at = now
         abnormal_desc = f"回收时确认手环{record.condition}"
         if record.remark:
             abnormal_desc += f"。备注：{record.remark}"
@@ -422,12 +558,17 @@ def confirm_return(data: schemas.ConfirmReturnRequest, db: Session = Depends(get
             reporter_id=current_user.id,
             reporter_name=current_user.full_name or current_user.username,
             reported_at=now,
-            handled=False
+            handled=False,
+            cabinet_snapshot=cabinet_snapshot,
+            responsible_person_snapshot=person_snapshot,
         )
         db.add(abnormal_record)
     else:
         wb.status = "已回收"
-        wb.abnormal_flag = False
+        wb.returned_at = now
+        if not _has_unhandled_abnormals(db, wb.id):
+            wb.abnormal_flag = False
+            wb.abnormal_type = None
 
     db.commit()
     return {"message": "离场复核完成", "status": wb.status}
@@ -449,6 +590,9 @@ def report_abnormal(data: schemas.ReportAbnormalRequest, db: Session = Depends(g
     if data.missing_explanation:
         wb.remark = (wb.remark or "") + " | 缺失说明：" + data.missing_explanation
 
+    cabinet_snapshot = wb.cabinet.code if wb.cabinet else None
+    person_snapshot = wb.responsible_person.name if wb.responsible_person else None
+
     record = models.AbnormalRecord(
         wristband_id=wb.id,
         abnormal_type=data.abnormal_type,
@@ -457,12 +601,17 @@ def report_abnormal(data: schemas.ReportAbnormalRequest, db: Session = Depends(g
         reporter_id=current_user.id,
         reporter_name=current_user.full_name or current_user.username,
         reported_at=now,
-        handled=False
+        handled=False,
+        cabinet_snapshot=cabinet_snapshot,
+        responsible_person_snapshot=person_snapshot,
     )
     db.add(record)
     db.commit()
     db.refresh(record)
     return {"message": "异常已记录", "abnormal_record_id": record.id, "status": wb.status}
+
+
+ALLOWED_ABNORMAL_STATUS_TRANSITIONS = {"待发放", "已回收", "停用", "异常观察"}
 
 
 @app.post("/api/wristbands/handle-abnormal")
@@ -482,12 +631,27 @@ def handle_abnormal(data: schemas.HandleAbnormalRequest, db: Session = Depends(g
     record.handling_result = data.handling_result
 
     if data.change_status_to:
-        valid_statuses = ["待发放", "已发放", "待回收确认", "已回收", "异常观察", "停用"]
-        if data.change_status_to not in valid_statuses:
-            raise HTTPException(status_code=400, detail=f"无效状态：{data.change_status_to}")
+        if data.change_status_to not in ALLOWED_ABNORMAL_STATUS_TRANSITIONS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"风险处置后仅允许设置为：{'、'.join(sorted(ALLOWED_ABNORMAL_STATUS_TRANSITIONS))}，不能直接设为「{data.change_status_to}」以绕过正常流程"
+            )
+        # 凭证仍在外（已发放未归还）时，不允许直接改回「待发放/已回收」绕过归还闭环，
+        # 只能保持观察或停用；需先走正常离场归还流程
+        if data.change_status_to in {"待发放", "已回收"} and _is_currently_held(wb):
+            raise HTTPException(
+                status_code=400,
+                detail=f"该凭证仍处于「已发放」在外状态，风险处置不能直接改为「{data.change_status_to}」，请先完成离场归还复核，或改为「停用/异常观察」"
+            )
         wb.status = data.change_status_to
         if data.change_status_to != "异常观察":
+            if not _has_unhandled_abnormals(db, wb.id, exclude_record_id=record.id):
+                wb.abnormal_flag = False
+                wb.abnormal_type = None
+    else:
+        if not _has_unhandled_abnormals(db, wb.id, exclude_record_id=record.id):
             wb.abnormal_flag = False
+            wb.abnormal_type = None
 
     db.commit()
     return {"message": "风险事件处置完成", "status": wb.status}
@@ -588,12 +752,23 @@ def list_return_records(
     if confirmed is not None:
         query = query.filter(models.ReturnRecord.confirmed == confirmed)
     records = query.order_by(models.ReturnRecord.returned_at.desc()).limit(200).all()
+
+    wb_ids = [r.wristband_id for r in records]
+    wb_map = {}
+    if wb_ids:
+        wbs = db.query(models.Wristband).filter(models.Wristband.id.in_(wb_ids)).all()
+        wb_map = {wb.id: wb for wb in wbs}
+
+    today = date.today()
     result = []
     for r in records:
         resp = schemas.ReturnRecordResponse.model_validate(r)
-        wb = db.query(models.Wristband).filter(models.Wristband.id == r.wristband_id).first()
+        wb = wb_map.get(r.wristband_id)
         if wb:
             resp.serial_number = wb.serial_number
+            is_overdue = _is_overdue(wb, today)
+            resp.is_overdue = is_overdue
+            resp.days_overdue = (today - wb.expected_return_date).days if is_overdue and wb.expected_return_date else 0
         result.append(resp)
     return result
 
@@ -613,15 +788,23 @@ def list_abnormal_records(
         overdue_wb_ids = db.query(models.Wristband.id).filter(_overdue_filter(today)).subquery()
         query = query.filter(models.AbnormalRecord.wristband_id.in_(overdue_wb_ids))
     records = query.order_by(models.AbnormalRecord.reported_at.desc()).limit(200).all()
+
+    wb_ids = [r.wristband_id for r in records]
+    wb_map = {}
+    if wb_ids:
+        wbs = db.query(models.Wristband).filter(models.Wristband.id.in_(wb_ids)).all()
+        wb_map = {wb.id: wb for wb in wbs}
+
+    today = date.today()
     result = []
     for r in records:
         resp = schemas.AbnormalRecordResponse.model_validate(r)
-        wb = db.query(models.Wristband).filter(models.Wristband.id == r.wristband_id).first()
+        wb = wb_map.get(r.wristband_id)
         if wb:
             resp.serial_number = wb.serial_number
-            is_overdue = _is_overdue(wb, date.today())
+            is_overdue = _is_overdue(wb, today)
             resp.is_overdue = is_overdue
-            resp.days_overdue = (date.today() - wb.expected_return_date).days if is_overdue and wb.expected_return_date else 0
+            resp.days_overdue = (today - wb.expected_return_date).days if is_overdue and wb.expected_return_date else 0
         result.append(resp)
     return result
 
@@ -649,10 +832,30 @@ def get_statistics(db: Session = Depends(get_db), _=Depends(auth.get_current_use
         ))
 
     today = date.today()
-    issued_query = db.query(models.Wristband).filter(models.Wristband.status == "已发放")
-    issued_count = issued_query.count()
+
+    all_confirmed_returns = db.query(models.ReturnRecord).filter(
+        models.ReturnRecord.confirmed == True
+    ).order_by(models.ReturnRecord.returned_at).all()
+    all_issues = db.query(models.IssueRecord).order_by(models.IssueRecord.issued_at).all()
+
+    issues_by_wristband = {}
+    for ir in all_issues:
+        issues_by_wristband.setdefault(ir.wristband_id, []).append(ir)
+
+    def _match_issue_to_return(ret_record):
+        candidates = issues_by_wristband.get(ret_record.wristband_id, [])
+        best = None
+        for ir in candidates:
+            if ir.issued_at <= ret_record.returned_at:
+                if best is None or ir.issued_at > best.issued_at:
+                    best = ir
+        return best
+
+    period_start = datetime.combine(today - timedelta(days=6), datetime.min.time())
+    period_end = datetime.combine(today, datetime.max.time())
+
     returned_timely = 0
-    total_returned_in_period = 0
+    total_returned_confirmed_in_period = 0
     recovery_trend = []
     for i in range(6, -1, -1):
         d = today - timedelta(days=i)
@@ -661,29 +864,32 @@ def get_statistics(db: Session = Depends(get_db), _=Depends(auth.get_current_use
         day_issued = db.query(func.count(models.IssueRecord.id)).filter(
             and_(models.IssueRecord.issued_at >= day_start, models.IssueRecord.issued_at <= day_end)
         ).scalar() or 0
-        day_returned = db.query(func.count(models.ReturnRecord.id)).filter(
-            and_(models.ReturnRecord.returned_at >= day_start, models.ReturnRecord.returned_at <= day_end)
-        ).scalar() or 0
-        timely = db.query(func.count(models.ReturnRecord.id)).join(
-            models.Wristband, models.ReturnRecord.wristband_id == models.Wristband.id
-        ).filter(
+        day_returned_confirmed = db.query(func.count(models.ReturnRecord.id)).filter(
             and_(
-                models.ReturnRecord.returned_at >= day_start,
-                models.ReturnRecord.returned_at <= day_end,
-                models.Wristband.expected_return_date.isnot(None),
-                func.date(models.ReturnRecord.returned_at) <= models.Wristband.expected_return_date
+                models.ReturnRecord.confirmed == True,
+                models.ReturnRecord.confirmed_at >= day_start,
+                models.ReturnRecord.confirmed_at <= day_end
             )
         ).scalar() or 0
+
+        timely = 0
+        day_returns = [r for r in all_confirmed_returns if r.confirmed_at and day_start <= r.confirmed_at <= day_end]
+        for ret in day_returns:
+            matched_issue = _match_issue_to_return(ret)
+            if matched_issue and matched_issue.expected_return_date:
+                if ret.returned_at.date() <= matched_issue.expected_return_date:
+                    timely += 1
+
         returned_timely += timely
-        total_returned_in_period += day_returned
+        total_returned_confirmed_in_period += day_returned_confirmed
         recovery_trend.append(schemas.RecoveryRateItem(
             date=str(d),
             issued_count=day_issued,
-            returned_count=day_returned,
+            returned_count=day_returned_confirmed,
             timely_count=timely,
-            timely_rate=round(timely / day_returned * 100, 2) if day_returned > 0 else 0
+            timely_rate=round(timely / day_returned_confirmed * 100, 2) if day_returned_confirmed > 0 else 0
         ))
-    recovery_timely_rate = round(returned_timely / total_returned_in_period * 100, 2) if total_returned_in_period > 0 else 0
+    recovery_timely_rate = round(returned_timely / total_returned_confirmed_in_period * 100, 2) if total_returned_confirmed_in_period > 0 else 0
 
     rp_rows = db.query(
         models.ResponsiblePerson.id,
@@ -744,8 +950,13 @@ def get_statistics(db: Session = Depends(get_db), _=Depends(auth.get_current_use
     inc_rows = db.query(models.AbnormalRecord).filter(models.AbnormalRecord.handled == False
     ).order_by(models.AbnormalRecord.reported_at.asc()).limit(20).all()
     incomplete_abnormal = []
+    wb_ids_inc = list(set(r.wristband_id for r in inc_rows))
+    wb_map_inc = {}
+    if wb_ids_inc:
+        wbs_inc = db.query(models.Wristband).filter(models.Wristband.id.in_(wb_ids_inc)).all()
+        wb_map_inc = {wb.id: wb for wb in wbs_inc}
     for r in inc_rows:
-        wb = db.query(models.Wristband).filter(models.Wristband.id == r.wristband_id).first()
+        wb = wb_map_inc.get(r.wristband_id)
         hours = (datetime.utcnow() - r.reported_at).total_seconds() / 3600
         incomplete_abnormal.append(schemas.IncompleteAbnormalItem(
             abnormal_record_id=r.id,
@@ -1062,24 +1273,44 @@ def get_wristband_timeline(serial: str, db: Session = Depends(get_db), _=Depends
 
     timeline = []
 
+    init_cabinet = None
+    init_person = None
+    first_issue = min((ir.issued_at for ir in wb.issue_records), default=None)
+    first_transfer_create = min((t.created_at for t in wb.transfer_records), default=None)
+    if not first_issue and not first_transfer_create:
+        init_cabinet = wb.cabinet.code if wb.cabinet else None
+        init_person = wb.responsible_person.name if wb.responsible_person else None
+    else:
+        earliest = min(x for x in [first_issue, first_transfer_create] if x is not None)
+        transfers_before = [t for t in wb.transfer_records if t.created_at <= earliest and t.status == "已确认"]
+        if transfers_before:
+            last_t = max(transfers_before, key=lambda t: t.confirmed_at)
+            init_cabinet = last_t.to_cabinet.code if last_t.to_cabinet else None
+            init_person = last_t.to_responsible_person.name if last_t.to_responsible_person else None
+        else:
+            init_cabinet = wb.cabinet.code if wb.cabinet else None
+            init_person = wb.responsible_person.name if wb.responsible_person else None
+
     timeline.append(schemas.TimelineEvent(
         event_type="导入",
         event_time=wb.created_at,
         operator_name="系统导入",
-        cabinet_info=wb.cabinet.code if wb.cabinet else None,
-        responsible_person=wb.responsible_person.name if wb.responsible_person else None,
+        cabinet_info=init_cabinet,
+        responsible_person=init_person,
         remark=f"批次：{wb.batch.batch_code if wb.batch else '-'}"
     ))
 
     for issue in wb.issue_records:
+        cabinet_info = issue.cabinet_snapshot or (wb.cabinet.code if wb.cabinet else None)
+        person_info = issue.responsible_person_snapshot or (wb.responsible_person.name if wb.responsible_person else None)
         timeline.append(schemas.TimelineEvent(
             event_type="发放",
             event_time=issue.issued_at,
             operator_name=issue.issue_person_name,
             recipient_name=issue.recipient_name,
             recipient_phone=issue.recipient_phone,
-            cabinet_info=wb.cabinet.code if wb.cabinet else None,
-            responsible_person=wb.responsible_person.name if wb.responsible_person else None,
+            cabinet_info=cabinet_info,
+            responsible_person=person_info,
             remark=issue.remark,
             extra_info={
                 "issue_location": issue.issue_location,
@@ -1088,12 +1319,14 @@ def get_wristband_timeline(serial: str, db: Session = Depends(get_db), _=Depends
         ))
 
     for ret in wb.return_records:
+        cabinet_info = ret.cabinet_snapshot or (wb.cabinet.code if wb.cabinet else None)
+        person_info = ret.responsible_person_snapshot or (wb.responsible_person.name if wb.responsible_person else None)
         timeline.append(schemas.TimelineEvent(
             event_type="归还提交",
             event_time=ret.returned_at,
             operator_name=ret.return_person_name,
-            cabinet_info=wb.cabinet.code if wb.cabinet else None,
-            responsible_person=wb.responsible_person.name if wb.responsible_person else None,
+            cabinet_info=cabinet_info,
+            responsible_person=person_info,
             remark=f"状况：{ret.condition}；{ret.remark or ''}".strip("；"),
             extra_info={
                 "return_location": ret.return_location,
@@ -1105,18 +1338,20 @@ def get_wristband_timeline(serial: str, db: Session = Depends(get_db), _=Depends
                 event_type="归还确认",
                 event_time=ret.confirmed_at,
                 operator_name=ret.confirmed_by,
-                cabinet_info=wb.cabinet.code if wb.cabinet else None,
-                responsible_person=wb.responsible_person.name if wb.responsible_person else None,
+                cabinet_info=cabinet_info,
+                responsible_person=person_info,
                 remark=ret.remark
             ))
 
     for abnormal in wb.abnormal_records:
+        cabinet_info = abnormal.cabinet_snapshot or (wb.cabinet.code if wb.cabinet else None)
+        person_info = abnormal.responsible_person_snapshot or (wb.responsible_person.name if wb.responsible_person else None)
         timeline.append(schemas.TimelineEvent(
             event_type="异常上报",
             event_time=abnormal.reported_at,
             operator_name=abnormal.reporter_name,
-            cabinet_info=wb.cabinet.code if wb.cabinet else None,
-            responsible_person=wb.responsible_person.name if wb.responsible_person else None,
+            cabinet_info=cabinet_info,
+            responsible_person=person_info,
             remark=f"类型：{abnormal.abnormal_type}；{abnormal.description or ''}".strip("；"),
             extra_info={
                 "abnormal_type": abnormal.abnormal_type,
@@ -1129,8 +1364,8 @@ def get_wristband_timeline(serial: str, db: Session = Depends(get_db), _=Depends
                 event_type="异常处理",
                 event_time=abnormal.handled_at,
                 operator_name=abnormal.handler_name,
-                cabinet_info=wb.cabinet.code if wb.cabinet else None,
-                responsible_person=wb.responsible_person.name if wb.responsible_person else None,
+                cabinet_info=cabinet_info,
+                responsible_person=person_info,
                 remark=abnormal.handling_result
             ))
 

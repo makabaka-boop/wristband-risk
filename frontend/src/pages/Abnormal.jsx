@@ -14,7 +14,8 @@ const ABNORMAL_TYPES = [
   { value: '其他', label: '其他风险' },
 ];
 
-const STATUS_OPTIONS = ['待发放', '已发放', '待回收确认', '已回收', '异常观察', '停用'];
+// 风险处置仅允许将凭证置为以下终态；其他状态（已发放/待回收确认/已回收）必须通过标准授权或离场复核流程流转
+const STATUS_OPTIONS = ['待发放', '异常观察', '停用'];
 
 export default function Abnormal() {
   const { showToast } = useToast();
@@ -97,7 +98,7 @@ export default function Abnormal() {
     const changeTo = prompt(
       '请选择处置后凭证状态（留空则保持风险观察）：\n' +
       STATUS_OPTIONS.map((s, i) => `${i + 1}. ${s}`).join('\n') +
-      '\n\n请输入数字序号或状态名称：'
+      '\n\n注意：已发放/待回收确认/已回收等状态须通过准入授权或离场复核等标准流程流转。\n\n请输入数字序号或状态名称：'
     );
     if (changeTo === null) return;
 

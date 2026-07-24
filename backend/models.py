@@ -75,6 +75,8 @@ class Wristband(Base):
     recipient_id_card = Column(String(50))
     cabinet_id = Column(Integer, ForeignKey("cabinets.id"))
     responsible_person_id = Column(Integer, ForeignKey("responsible_persons.id"))
+    initial_cabinet_id = Column(Integer, ForeignKey("cabinets.id"))
+    initial_responsible_person_id = Column(Integer, ForeignKey("responsible_persons.id"))
     issued_at = Column(DateTime)
     returned_at = Column(DateTime)
     expected_return_date = Column(Date)
@@ -85,8 +87,10 @@ class Wristband(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     batch = relationship("Batch", back_populates="wristbands")
-    cabinet = relationship("Cabinet", backref="wristbands")
-    responsible_person = relationship("ResponsiblePerson", backref="wristbands")
+    cabinet = relationship("Cabinet", foreign_keys=[cabinet_id], backref="wristbands")
+    responsible_person = relationship("ResponsiblePerson", foreign_keys=[responsible_person_id], backref="wristbands")
+    initial_cabinet = relationship("Cabinet", foreign_keys=[initial_cabinet_id])
+    initial_responsible_person = relationship("ResponsiblePerson", foreign_keys=[initial_responsible_person_id])
     issue_records = relationship("IssueRecord", back_populates="wristband", cascade="all, delete-orphan")
     return_records = relationship("ReturnRecord", back_populates="wristband", cascade="all, delete-orphan")
     abnormal_records = relationship("AbnormalRecord", back_populates="wristband", cascade="all, delete-orphan")
@@ -105,10 +109,14 @@ class IssueRecord(Base):
     issue_location = Column(String(200))
     issued_at = Column(DateTime, default=datetime.utcnow)
     expected_return_date = Column(Date)
+    cabinet_id = Column(Integer, ForeignKey("cabinets.id"))
+    responsible_person_id = Column(Integer, ForeignKey("responsible_persons.id"))
     remark = Column(Text)
 
     wristband = relationship("Wristband", back_populates="issue_records")
     issue_person = relationship("User", foreign_keys=[issue_person_id])
+    cabinet = relationship("Cabinet", foreign_keys=[cabinet_id])
+    responsible_person = relationship("ResponsiblePerson", foreign_keys=[responsible_person_id])
 
 
 class ReturnRecord(Base):
@@ -120,6 +128,8 @@ class ReturnRecord(Base):
     return_location = Column(String(200))
     returned_at = Column(DateTime, default=datetime.utcnow)
     condition = Column(String(50), default="完好")
+    cabinet_id = Column(Integer, ForeignKey("cabinets.id"))
+    responsible_person_id = Column(Integer, ForeignKey("responsible_persons.id"))
     remark = Column(Text)
     confirmed = Column(Boolean, default=False)
     confirmed_by = Column(String(100))
@@ -127,6 +137,8 @@ class ReturnRecord(Base):
 
     wristband = relationship("Wristband", back_populates="return_records")
     return_person = relationship("User", foreign_keys=[return_person_id])
+    cabinet = relationship("Cabinet", foreign_keys=[cabinet_id])
+    responsible_person = relationship("ResponsiblePerson", foreign_keys=[responsible_person_id])
 
 
 class AbnormalRecord(Base):
@@ -139,6 +151,8 @@ class AbnormalRecord(Base):
     reporter_id = Column(Integer, ForeignKey("users.id"))
     reporter_name = Column(String(100))
     reported_at = Column(DateTime, default=datetime.utcnow)
+    cabinet_id = Column(Integer, ForeignKey("cabinets.id"))
+    responsible_person_id = Column(Integer, ForeignKey("responsible_persons.id"))
     handled = Column(Boolean, default=False)
     handler_id = Column(Integer, ForeignKey("users.id"))
     handler_name = Column(String(100))
@@ -148,6 +162,8 @@ class AbnormalRecord(Base):
     wristband = relationship("Wristband", back_populates="abnormal_records")
     reporter = relationship("User", foreign_keys=[reporter_id])
     handler = relationship("User", foreign_keys=[handler_id])
+    cabinet = relationship("Cabinet", foreign_keys=[cabinet_id])
+    responsible_person = relationship("ResponsiblePerson", foreign_keys=[responsible_person_id])
 
 
 class WristbandTransfer(Base):

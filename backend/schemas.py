@@ -229,6 +229,10 @@ class IssueRecordResponse(BaseModel):
     issue_location: Optional[str]
     issued_at: datetime
     expected_return_date: Optional[date]
+    cabinet_id: Optional[int] = None
+    responsible_person_id: Optional[int] = None
+    cabinet_code: Optional[str] = None
+    responsible_person_name: Optional[str] = None
     remark: Optional[str]
 
     class Config:
@@ -243,10 +247,18 @@ class ReturnRecordResponse(BaseModel):
     return_location: Optional[str]
     returned_at: datetime
     condition: str
+    cabinet_id: Optional[int] = None
+    responsible_person_id: Optional[int] = None
+    cabinet_code: Optional[str] = None
+    responsible_person_name: Optional[str] = None
     remark: Optional[str]
     confirmed: bool
     confirmed_by: Optional[str]
     confirmed_at: Optional[datetime]
+    is_overdue: bool = False
+    days_overdue: int = 0
+    recipient_name: Optional[str] = None
+    expected_return_date: Optional[date] = None
 
     class Config:
         from_attributes = True
@@ -261,6 +273,10 @@ class AbnormalRecordResponse(BaseModel):
     missing_explanation: Optional[str]
     reporter_name: Optional[str]
     reported_at: datetime
+    cabinet_id: Optional[int] = None
+    responsible_person_id: Optional[int] = None
+    cabinet_code: Optional[str] = None
+    responsible_person_name: Optional[str] = None
     handled: bool
     handler_name: Optional[str]
     handled_at: Optional[datetime]

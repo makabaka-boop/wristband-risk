@@ -12,7 +12,6 @@ export default function ReturnConfirm() {
   const [checking, setChecking] = useState(false);
   const serialRef = useRef(null);
   const [pending, setPending] = useState([]);
-  const [pendingOverdueMap, setPendingOverdueMap] = useState({});
 
   const [form, setForm] = useState({
     serial_number: '',
@@ -30,18 +29,6 @@ export default function ReturnConfirm() {
     try {
       const res = await returnRecordAPI.list({ confirmed: false });
       setPending(res.data);
-      const overdueMap = {};
-      for (const r of res.data) {
-        if (r.serial_number) {
-          try {
-            const wbRes = await wristbandAPI.get(r.serial_number);
-            if (wbRes.data.is_overdue) {
-              overdueMap[r.id] = wbRes.data.days_overdue;
-            }
-          } catch (e) {}
-        }
-      }
-      setPendingOverdueMap(overdueMap);
     } catch (e) { console.error(e); }
   };
 
@@ -273,15 +260,15 @@ export default function ReturnConfirm() {
                 </thead>
                 <tbody>
                   {pending.map(r => (
-                    <tr key={r.id} style={pendingOverdueMap[r.id] ? { background: '#fff7ed' } : {}}>
+                    <tr key={r.id} style={r.is_overdue ? { background: '#fff7ed' } : {}}>
                       <td style={{ fontFamily: 'monospace', fontWeight: 500 }}>{r.serial_number}</td>
                       <td>{r.return_person_name || '-'}</td>
                       <td>{r.return_location || '-'}</td>
                       <td>{getConditionBadge(r.condition)}</td>
                       <td>
-                        {pendingOverdueMap[r.id] ? (
-                          <span className={`badge ${pendingOverdueMap[r.id] > 7 ? 'badge-red' : 'badge-orange'}`}>
-                            逾期{pendingOverdueMap[r.id]}天
+                        {r.is_overdue ? (
+                          <span className={`badge ${r.days_overdue > 7 ? 'badge-red' : 'badge-orange'}`}>
+                            逾期{r.days_overdue}天
                           </span>
                         ) : (
                           <span style={{ color: 'var(--text-light)', fontSize: 12 }}>-</span>
